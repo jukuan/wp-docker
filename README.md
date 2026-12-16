@@ -1,17 +1,17 @@
 # 🐳 WordPress Docker Starter
 
-A production-ready Docker setup for WordPress development with Nginx, PHP 8.3-FPM, MySQL 8.4, and optional phpMyAdmin.
+A Docker-based WordPress development environment with Nginx, PHP 8.3-FPM, MySQL 8.4, optional phpMyAdmin, WordPress core bootstrap, and production import/export tools.
 
 ## ✨ Features
 
-- **🐘 PHP 8.3** with FPM and optimized extensions
-- **🚀 Nginx** Alpine-based web server
-- **🗄️ MySQL 8.4** database
+- **🐘 PHP 8.3** with FPM and optimized extensions (GD, Imagick, Intl, BCmath, Opcache, Exif, ZIP, PDO MySQL, MySQLi)
+- **🚀 Nginx** Alpine-based web server with WordPress-friendly rewrite rules
+- **🗄️ MySQL 8.4** with automatic initialization from an optional SQL dump
+- **📦 WordPress bootstrap**: bundled WordPress core + `wp-config.php` generation from `.env`
+- **🛠️ WP-CLI** available in the `app` container
 - **🔧 phpMyAdmin** (optional, debug mode)
-- **📦 Multi-stage Docker build** for optimized images
-- **🔒 Secure** non-root user for PHP-FPM
-- **🎨 Custom PHP extensions**: GD, Imagick, Intl, BCmath, Opcache, Exif, ZIP, PDO MySQL, MySQLi
-- **🛠️ Development ready** with easy debugging setup
+- **📥 Production DB import/export tools** in `tools/`
+- **🔒 Non-root PHP-FPM workers**, `.env` with generated passwords (`0600`)
 
 ## 📋 Prerequisites
 
@@ -28,52 +28,177 @@ $ git clone https://github.com/jukuan/wp-docker.git
 $ cd wp-docker
 ```
 
-### Run the setup
+### Start the environment
+
 ```bash
-$ ./start.sh
+$ ./setup.sh          # optional: checks prerequisites and chmods scripts
+$ ./start.sh          # generates .env, builds images, starts the stack
+```
+
+Open `http://127.0.0.1:9000`:
+
+- **Empty `public_html/`**: WordPress core and `wp-config.php` are generated automatically. Complete the WordPress installer in the browser, or use WP-CLI below.
+- **Existing WordPress project**: drop files into `public_html/`. If `wp-config.php` already exists, it is kept as-is; otherwise one is generated from `.env`.
+
+Run with phpMyAdmin:
+
+```bash
+$ ./start.sh --debug   # http://127.0.0.1:8082
+```
+
+Useful commands:
+
+```bash
+$ ./start.sh --stop
+$ ./start.sh --restart
+$ ./start.sh --logs
+$ ./start.sh --clean       # removes containers + dbData/ (keeps public_html/)
+$ ./start.sh --reset-env   # regenerates .env, preserving DB credentials if data exists
+$ ./start.sh --fresh       # removes containers + dbData/ and resets .env
+```
+
+### WordPress / WP-CLI inside the container
+
+```bash
+$ docker compose exec app wp --allow-root core version
+$ docker compose exec app wp --allow-root plugin list
 ```
 
 ### Project structure
-wordpress-docker-starter/
+
+```text
+wp-docker/
 ├── config/
 │   ├── php/
-│   │   └── Dockerfile              # PHP-FPM multi-stage build
+│   │   ├── Dockerfile              # PHP-FPM build + bundled WordPress core/WP-CLI
+│   │   ├── conf.conf               # PHP configuration (mounted as zz-wp.ini)
+│   │   ├── zz-wp.conf              # PHP-FPM pool config
+│   │   └── wp-entrypoint.sh        # Seeds WordPress core and wp-config.php
 │   ├── nginx/
 │   │   └── nginx.conf              # Nginx configuration
+│   ├── wordpress/
+│   │   └── wp-config-template.php  # Generated wp-config.php template
 │   ├── db/
-│   │   └── init/                   # Database initialization scripts
+│   │   └── init/                   # Optional initial DB dumps (.sql/.sql.gz/.sh)
 │   └── pma/
 │       ├── php.ini                 # phpMyAdmin PHP config
 │       └── config.php              # phpMyAdmin custom config
-├── public_html/                    # WordPress files (mount point)
-├── dbData/                         # MySQL data (auto-created)
-├── docker-compose.yml              # Docker Compose configuration
-├── .env                            # Environment variables (auto-generated)
+├── public_html/                    # WordPress files (mount point, auto-created)
+├── dbData/                         # MySQL data directory
+├── compose.yml                     # Docker Compose configuration
+├── .env.sample                     # Environment variables example
+├── .env                            # Environment variables (auto-generated, gitignored)
+├── tools/
+│   ├── export-db.php       # Portable production database exporter
+│   └── import-dump.sh              # Import a SQL dump into local MySQL
 ├── start.sh                        # Main control script
 ├── setup.sh                        # Setup the project
 └── README.md                       # This file
-
-### Docker commands
-```bash
-# Start with phpMyAdmin, both commands do the same
-$ docker compose --profile debug up -d
-$ ./start.sh --debug
-```
-
-#### Backup Database
-```bash
-$ docker exec -it app-db mysqldump -u root -p${DB_ROOT_PASSWORD} ${DB_NAME} > backup.sql
-```
-
-#### Restore Database
-```bash
-cat backup.sql | docker exec -i app-db mysql -u root -p${DB_ROOT_PASSWORD} ${DB_NAME}
 ```
 
 ### Environment Variables (.env)
 
-The .env file is auto-generated on first run of setup.sh or start.sh (if you need that). 
-You can always modify .env file as needed, see .env.sample as example.
+`.env` is auto-generated by `start.sh` if missing (`0600`). See `.env.sample` for all variables.
+
+| Variable | Purpose |
+| --- | --- |
+| `PROJECT_NAME` | Container name prefix (`app-php`, `app-nginx`, ...) |
+| `IP`, `NGINX_PORT`, `PMA_PORT`, `DB_PORT` | Host bind address and ports |
+| `WP_PROJECT_DIR` | Path to the WordPress site, relative to `wp-docker/` or absolute (default `./public_html`) |
+| `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_ROOT_PASSWORD` | MySQL credentials |
+| `TABLE_PREFIX` | WordPress table prefix |
+| `WP_DEBUG`, `WP_DEBUG_LOG`, `WP_DEBUG_DISPLAY` | WordPress debug flags |
+| `WP_HOME`, `WP_SITEURL` | Optional URL overrides (useful after importing a production DB) |
+| `WORDPRESS_VERSION` | Optional WordPress core version for image build (default: `latest`) |
+
+`wp-config.php` reads the WordPress variables from the container environment at runtime, so changing `.env` and running `./start.sh` recreates the app container with updated settings. Existing `public_html/wp-config.php` files are never overwritten.
+
+## 🗄️ Migrate Database from Production
+
+### 1. Export from production (`export-db.php`)
+
+Upload `tools/export-db.php` to the production server next to `wp-config.php` (or next to `wp-content/`). It reads `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST` from `wp-config.php` without bootstrapping WordPress and produces a portable SQL dump (pure PHP, no `mysqldump`/`exec()` required). Run it from the WordPress root with `php export-db.php`; it uses `./wp-config.php` and writes a timestamped `.sql.gz` into the current directory by default.
+
+CLI (recommended):
+
+```bash
+php export-db.php --wp-config=/var/www/html/wp-config.php --output=/tmp/prod.sql.gz
+```
+
+If the script is placed in the WordPress root, `--wp-config` can be omitted:
+
+```bash
+cd /var/www/html
+php export-db.php --output=/tmp/prod.sql.gz
+```
+
+The dump is normalized for the MySQL 8.4 target: UTF-8 data, hex-encoded binary values, `utf8mb4_unicode_ci` collations, stripped `DEFINER` clauses, and tables, views, routines, triggers and events. Use `--preserve-collation` to keep the source collations, or `--no-gzip` for a plain `.sql` file.
+
+Web fallback (only if CLI is unavailable): set the `EXPORT_KEY` environment variable on the server, then download with the key header:
+
+```bash
+curl -H 'X-Export-Key: YOUR_SECRET' -o prod.sql.gz https://example.com/export-db.php
+```
+
+Delete `export-db.php` from production after use.
+
+### 2a. Import into a running environment (`import-dump.sh`)
+
+```bash
+./tools/import-dump.sh prod.sql.gz
+```
+
+The importer:
+
+- uses `.env` (`DB_NAME`, `DB_ROOT_PASSWORD`, `DB_USER`, `TABLE_PREFIX`) and `compose.yml`
+- starts the `db` service if it is not running
+- backs up the current database to `backups/pre-import-<db>-<timestamp>.sql.gz` (skip with `--no-backup`)
+- asks for confirmation when the database is not empty (skip with `--yes`)
+- drops/recreates `DB_NAME`, restores the WordPress user's grant, and streams in the dump (`.sql` or `.sql.gz`)
+- automatically restores the backup if the import fails
+- with `--save-initial`, also saves the dump to `config/db/init/initial.sql(.gz)` for future fresh starts
+
+After import, the script prints the imported `siteurl` and `home`. If they still point to production, set `WP_HOME` and `WP_SITEURL` in `.env` (e.g. `http://127.0.0.1:9000`) and restart, or update the database URLs with WP-CLI.
+
+### 2b. Use the export as the initial database
+
+Place a dump into `config/db/init/` (any `.sql`, `.sql.gz` or `.sh` file). MySQL imports it automatically the first time `dbData/` is initialized:
+
+```bash
+cp prod.sql.gz config/db/init/initial.sql.gz
+./start.sh --fresh
+```
+
+Or save it via the importer:
+
+```bash
+./tools/import-dump.sh --save-initial prod.sql.gz
+./start.sh --fresh
+```
+
+The MySQL entrypoint automatically selects the database from `DB_NAME`, so the dump does not need `CREATE DATABASE`/`USE`. Dump files in `config/db/init/` are gitignored because they may contain production data.
+
+### Manual backup/restore
+
+```bash
+# Backup
+docker compose exec -T -e MYSQL_PWD="$DB_ROOT_PASSWORD" db \
+  mysqldump -u root --default-character-set=utf8mb4 "$DB_NAME" | gzip > backup.sql.gz
+
+# Restore
+gunzip -c backup.sql.gz | docker compose exec -T -e MYSQL_PWD="$DB_ROOT_PASSWORD" db \
+  mysql -u root --default-character-set=utf8mb4 "$DB_NAME"
+```
+
+(Source `.env` first or substitute the credentials.)
+
+## 🧪 Development notes
+
+- PHP config is mounted from `config/php/conf.conf` → `/usr/local/etc/php/conf.d/zz-wp.ini`.
+- FPM pool config is mounted from `config/php/zz-wp.conf` → `/usr/local/etc/php-fpm.d/zz-wp.conf`, with `clear_env = no` so WordPress receives container env vars.
+- The app entrypoint runs as root only to copy core/generate `wp-config.php`/adjust `wp-content` ownership; FPM workers run as `www` (uid/gid 1000).
+- WP debug log is written to `public_html/wp-content/debug.log` when `WP_DEBUG_LOG=true`.
 
 ### License
+
 MIT License - feel free to use this for personal or commercial projects.
