@@ -21,19 +21,17 @@ echo "✅ Docker is installed"
 echo ""
 
 # Make scripts executable
-chmod +x start.sh 2>/dev/null
-chmod +x debug.sh 2>/dev/null
-chmod +x stop.sh 2>/dev/null
-chmod +x status.sh 2>/dev/null
+chmod +x start.sh 2>/dev/null || true
+chmod +x tools/*.sh 2>/dev/null || true
 
 echo "✅ Scripts are ready"
 echo ""
 
-# Run the main script which will generate .env if needed
 ./start.sh --help
 
 echo ""
 echo "📝 Next steps:"
-echo "  1. Review/edit .env file if needed"
-echo "  2. Run ./start.sh to start your WordPress site"
+echo "  1. Run ./start.sh to generate .env and start your WordPress site"
+echo "  2. Review/edit .env if needed (./start.sh --reset-env keeps DB credentials)"
 echo "  3. Run ./start.sh --debug to start with phpMyAdmin"
+echo "  4. Optional: put an exported DB dump in config/db/init/ before the first start"

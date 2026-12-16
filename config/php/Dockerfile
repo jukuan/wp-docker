@@ -35,6 +35,19 @@ RUN set -eux; \
     apk del .build-deps; \
     rm -rf /var/cache/apk/* /tmp/* /var/tmp/*
 
+# Download WordPress core and WP-CLI so the runtime image can bootstrap a site
+# without needing network access at container start.
+ARG WORDPRESS_VERSION=latest
+RUN set -eux; \
+    apk add --no-cache --virtual .download-deps curl; \
+    curl -fsSL "https://wordpress.org/${WORDPRESS_VERSION}.tar.gz" -o /tmp/wordpress.tar.gz; \
+    mkdir -p /usr/src/wordpress; \
+    tar -xzf /tmp/wordpress.tar.gz --strip-components=1 -C /usr/src/wordpress; \
+    curl -fsSL https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar -o /usr/local/bin/wp; \
+    chmod +x /usr/local/bin/wp; \
+    apk del .download-deps; \
+    rm -rf /tmp/* /var/cache/apk/*
+
 ########## RUNTIME STAGE ##########
 FROM php:8.3-fpm-alpine3.23
 
@@ -57,23 +70,22 @@ COPY --from=builder /usr/local/lib/php/extensions/ /usr/local/lib/php/extensions
 # Copy PHP configuration files (including extension .ini files)
 COPY --from=builder /usr/local/etc/php/conf.d/ /usr/local/etc/php/conf.d/
 
-# Copy custom PHP config (comment if not needed)
-# COPY config/php/*.conf /usr/local/etc/php/conf.d/
+# WordPress core, WP-CLI, config template and bootstrap entrypoint
+COPY --from=builder /usr/src/wordpress /usr/src/wordpress
+COPY --from=builder /usr/local/bin/wp /usr/local/bin/wp
+COPY config/php/wp-entrypoint.sh /usr/local/bin/wp-entrypoint.sh
+COPY config/wordpress/wp-config-template.php /usr/local/share/wp-config-template.php
+RUN chmod +x /usr/local/bin/wp-entrypoint.sh
 
-# No need to run docker-php-ext-enable since extensions are already enabled in builder
-# Just verify they exist
-RUN set -eux; \
-    ls -la /usr/local/lib/php/extensions/; \
-    ls -la /usr/local/etc/php/conf.d/; \
-    rm -rf /var/cache/apk/*
-
-# Security: non-root user
+# Security: non-root user for PHP-FPM workers
 RUN set -eux; \
     addgroup -S www -g 1000; \
-    adduser -S www -u 1000 -G www
+    adduser -S www -u 1000 -G www; \
+    rm -rf /var/cache/apk/*
 
 WORKDIR /var/www/html
-USER www
 
 EXPOSE 9000
+
+ENTRYPOINT ["/usr/local/bin/wp-entrypoint.sh"]
 CMD ["php-fpm"]
